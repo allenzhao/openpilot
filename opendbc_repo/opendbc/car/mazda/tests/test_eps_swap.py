@@ -32,6 +32,16 @@ SWAPPED_CX5_FW = {
   (Ecu.abs, 0x760): b'KBJ5-437K2-B',
 }
 
+# A 2019 CX-5 with a 2022 CX-5 EPS and Torque Interceptor: all six ECUs are in MAZDA_CX5's firmware table.
+SWAPPED_2019_CX5_FW = {
+  (Ecu.engine, 0x7e0): b'PX42-188K2-C',
+  (Ecu.fwdRadar, 0x764): b'K131-67XK2-B',
+  (Ecu.transmission, 0x7e1): b'PYB1-21PS1-C',
+  (Ecu.fwdCamera, 0x706): b'B61L-67XK2-V',
+  (Ecu.eps, 0x730): b'KSD5-3210X-C-00',
+  (Ecu.abs, 0x760): b'KN0W-437K2-C',
+}
+
 
 class Toggles:
   def __getattr__(self, name):
@@ -64,8 +74,9 @@ def get_params(candidate, fw):
   return CarInterface.get_params(candidate, gen_empty_fingerprint(), fw, False, False, False, None)
 
 
-def test_an_eps_swapped_cx5_fingerprints_exactly_as_its_own_year():
-  exact, matches = match_fw_to_car(car_fw(SWAPPED_CX5_FW), "", log=False)
+@pytest.mark.parametrize("fw_set", [SWAPPED_CX5_FW, SWAPPED_2019_CX5_FW])
+def test_an_eps_swapped_cx5_fingerprints_exactly_as_its_own_year(fw_set):
+  exact, matches = match_fw_to_car(car_fw(fw_set), "", log=False)
   assert exact and matches == {CAR.MAZDA_CX5}
 
 
@@ -100,6 +111,22 @@ def test_the_torque_interceptor_steers_to_a_stop_on_any_eps(torque_interceptor, 
   assert CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR
   assert bool(CP.flags & MazdaSafetyFlags.STEER_TO_ZERO_EPS) == (eps_fw == b'KSD5-3210X-C-00')
   assert CP.safetyConfigs[0].safetyParam == MazdaSafetyFlags.GEN1 | MazdaSafetyFlags.TORQUE_INTERCEPTOR
+
+
+@pytest.mark.parametrize("candidate, eps_fw, ti_on, expected_laf, expected_friction", [
+  (CAR.MAZDA_CX5, b'KSD5-3210X-C-00', True, 2.25, 0.125),
+  (CAR.MAZDA_CX5_2022, b'KSD5-3210X-C-00', True, 2.25, 0.125),
+  (CAR.MAZDA_CX5_2022, None, True, 2.25, 0.125),
+  (CAR.MAZDA_CX5, b'KSD5-3210X-C-00', False, 1.7601683, 0.1771379),
+  (CAR.MAZDA_CX5, b'KJ01-3210X-M-00', True, 1.7601683, 0.1771379),
+  (CAR.MAZDA_CX9_2021, b'TC3M-3210X-A-00', True, 1.7601683, 0.1771379),
+])
+def test_cx5_steer_to_zero_ti_torque_base_seed(torque_interceptor, candidate, eps_fw, ti_on, expected_laf, expected_friction):
+  torque_interceptor(ti_on)
+  CP = get_params(candidate, eps_only(eps_fw))
+  assert CP.lateralTuning.torque.latAccelFactor == pytest.approx(expected_laf, rel=1e-4)
+  assert CP.lateralTuning.torque.friction == pytest.approx(expected_friction, rel=1e-4)
+  assert CP.lateralTuning.torque.steeringAngleDeadzoneDeg == 0.0
 
 
 # --- car state: the first-activation hold ---------------------------------------------------------------------------

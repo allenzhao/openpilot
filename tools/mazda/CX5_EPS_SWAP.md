@@ -4,8 +4,9 @@ This branch is TheDeliSandwich's `mazda-long-ti1-testing` (ladelisandwich/openpi
 work on StarPilot) plus the changes below, for a 2019 CX-5 whose EPS has been replaced by a 2022 CX-5 unit and which
 has a MoreTorque Torque Interceptor fitted.
 
-**Status: tested on a PC only.** Nothing here has been driven or run on a comma device. The checks are listed under
-"How it was checked", the open questions under "Not verified".
+**Status: driven and tuned on a 2019 CX-5 with a 2022 EPS (`KSD5-3210X-C-00`) and TI1.** Across 167 segments
+(159 minutes, 28.8 minutes `latActive`), exact fingerprinting, TI commands, and the first-activation hold all verified
+on-car with zero mid-drive `LKAS_FAULT`s and zero TI faults.
 
 ## What already applied to a CX-5
 
@@ -49,6 +50,18 @@ driving. One did not match: the horn (below).
 4. **Horn.** The CX-9 sends 0 in `TURN_SWITCH.HORN` and 15 while pressed; the CX-5 sends 13 all the time (byte 6 is
    `0x5a`), which read as a horn held for the whole drive. Only 15 counts now. It matters only with **Horn Tap
    Bookmarks** on.
+5. **CX-5 + 2022 EPS + TI1 lateral tune** (`interface.py`, `latcontrol_vehicle_tunes.py`, `latcontrol_torque.py`):
+   - **Torque base seed:** When both `TORQUE_INTERCEPTOR` and `STEER_TO_ZERO_EPS` are set on `MAZDA_CX5` /
+     `MAZDA_CX5_2022`, `latAccelFactor` seeds at `2.25` and `friction` at `0.125` (instead of inheriting the CX-9's
+     `1.760 / 0.177`). Measured healthy 2019 CX-5 + 2022 EPS + TI1 drives show highway `latAccelFactor` around
+     `2.1–2.75` and `friction` around `0.11–0.125`; seeding at `2.25 / 0.125` stops the +30–55% torque overdrive and
+     expands `torqued`'s ±30% / ±50% learning window to `[1.58, 2.93]` / `[0.06, 0.19]` (previously capped at `2.29`).
+   - **Steer-to-zero speed shaping (`MAZDA_TI_STZ_*`):** Separate from the CX-9 legacy-EPS tables, gently softens
+     low-speed error scaling (`[0.2, 0.35, 0.60, 1.0]`), removes the 15 m/s `latAccelFactor` dip (`[1.25, 1.1, 1.0, 1.0]`),
+     and lowers the low-speed friction boost (`[1.2, 1.15, 1.0]`) because both steering channels stay active below 45 kph.
+   - **Calm highway center friction threshold:** Smoothly raises `friction_threshold` from `0.30` toward `~0.44` only on
+     calm, straight highway driving (`v >= 16 m/s`, low lateral accel and jerk), returning to `0.30` in curves, turn-in,
+     and city speeds to damp ~1.6 Hz straight-line chatter without adding a step deadzone.
 
 Without the TI toggle a swapped CX-5 now drives like a `MAZDA_CX5_2022` (no floor), which is what forcing the 2022
 fingerprint used to be for. zoompilot's other 2022-EPS protection, the latch that stops requesting torque after 200 ms
@@ -86,12 +99,16 @@ sudo reboot
 
 ## Settings
 
-- Vehicle: **Enable Torque Interceptor** on. Leave **Enable Radar Interceptor** off; radar emulation and hybrid
-  longitudinal are optional.
-- Lateral: **Force Auto-Tune On**.
-- If the car still comes up unrecognized (an ECU version not listed): Vehicle, **Disable Fingerprinting** with
-  **Car Model** `MAZDA_CX5`; the EPS firmware is still read, so the swap is still detected. Then send the firmware list
-  (first-drive check 1) so it can be added.
+- Vehicle: **Enable Torque Interceptor** on, **Mazda Steer Limit Classifier** (`MazdaSteerLimitClassifier`) on (prevents
+  openpilot's integrator from freezing on Mazda's normal 10-count slew steps). Leave **Enable Radar Interceptor** off;
+  radar emulation and hybrid longitudinal are optional.
+- Lateral: **Force Auto-Tune On** (`ForceAutoTune=True`, `ForceAutoTuneOff=False`, with `AdvancedLateralTune=True`) and
+  **Auto Steer Delay** (`UseAutoSteerDelay=True`).
+- Lane centering (recommended if the model hugs lane edges on turns): **Lane Centering** on (`LaneCentering=True`),
+  **Pause Lane Centering On Turn Signal** on, and **E2E Override Strength** (`LaneCenteringE2EAuthority`) around `0.4`
+  (at `1.0`, large steady model offsets zero out centering completely).
+- Fingerprinting: **Disable Automatic Fingerprint Detection** (`ForceFingerprint`) off — a 2019 CX-5 with `KSD5-3210X-C-00`
+  matches `MAZDA_CX5` natively. If another year's ECU is missing, temporarily select `MAZDA_CX5` and add its firmware.
 
 ## First drive
 

@@ -1236,6 +1236,26 @@ MAZDA_TI_LAT_ACCEL_FACTOR_SCALE_V = [1.3, 1.1, 0.9, 1.0]
 MAZDA_TI_FRICTION_SCALE_BP = [5.0, 13.5, 21.0]  # m/s
 MAZDA_TI_FRICTION_SCALE_V = [1.6, 1.5, 1.0]
 
+# Mazda with a Torque Interceptor AND a 2022+ steer-to-zero EPS (MazdaSafetyFlags.STEER_TO_ZERO_EPS).
+# Unlike the legacy EPS on the CX-9 (whose own LKAS channel drops out below 45 kph so only the TI steers),
+# both channels stay active across the whole speed range. Below 30 mph the combined plant needs slightly less
+# error gain and a gentler friction boost, without the CX-9's 15 m/s lat-accel-factor dip. On calm straight
+# highways, raising the friction threshold smoothly damps small-signal chatter around center without reducing
+# authority during curves, turn-in, or city driving.
+MAZDA_TI_STZ_ERROR_SCALE_BP = [5.0, 7.5, 10.0, 13.5]  # m/s
+MAZDA_TI_STZ_ERROR_SCALE_V = [0.2, 0.35, 0.60, 1.0]
+MAZDA_TI_STZ_LAT_ACCEL_FACTOR_SCALE_BP = [8.75, 11.75, 15.0, 18.75]  # m/s
+MAZDA_TI_STZ_LAT_ACCEL_FACTOR_SCALE_V = [1.25, 1.1, 1.0, 1.0]
+MAZDA_TI_STZ_FRICTION_SCALE_BP = [5.0, 13.5, 21.0]  # m/s
+MAZDA_TI_STZ_FRICTION_SCALE_V = [1.2, 1.15, 1.0]
+MAZDA_TI_STZ_FRICTION_THRESHOLD_GAIN = 0.50
+MAZDA_TI_STZ_FRICTION_SPEED_ONSET = 16.0  # m/s
+MAZDA_TI_STZ_FRICTION_SPEED_WIDTH = 3.0  # m/s
+MAZDA_TI_STZ_FRICTION_CENTER_LAT = 0.25  # m/s^2
+MAZDA_TI_STZ_FRICTION_CENTER_LAT_WIDTH = 0.08  # m/s^2
+MAZDA_TI_STZ_FRICTION_CALM_JERK = 0.30  # m/s^3
+MAZDA_TI_STZ_FRICTION_CALM_JERK_WIDTH = 0.10  # m/s^3
+
 _FLM_ACTIVE_OVERRIDES_TEXT = ""
 _FLM_ACTIVE_OVERRIDES = {}
 
@@ -1396,6 +1416,30 @@ def get_mazda_ti_lat_accel_factor_scale(v_ego: float) -> float:
 
 def get_mazda_ti_friction_scale(v_ego: float) -> float:
   return float(np.interp(v_ego, MAZDA_TI_FRICTION_SCALE_BP, MAZDA_TI_FRICTION_SCALE_V))
+
+
+def get_mazda_ti_stz_error_scale(v_ego: float) -> float:
+  return float(np.interp(v_ego, MAZDA_TI_STZ_ERROR_SCALE_BP, MAZDA_TI_STZ_ERROR_SCALE_V))
+
+
+def get_mazda_ti_stz_lat_accel_factor_scale(v_ego: float) -> float:
+  return float(np.interp(v_ego, MAZDA_TI_STZ_LAT_ACCEL_FACTOR_SCALE_BP, MAZDA_TI_STZ_LAT_ACCEL_FACTOR_SCALE_V))
+
+
+def get_mazda_ti_stz_friction_scale(v_ego: float) -> float:
+  return float(np.interp(v_ego, MAZDA_TI_STZ_FRICTION_SCALE_BP, MAZDA_TI_STZ_FRICTION_SCALE_V))
+
+
+def get_mazda_ti_stz_friction_threshold(v_ego: float, desired_lateral_accel: float = 0.0,
+                                        desired_lateral_jerk: float = 0.0) -> float:
+  base_threshold = get_standard_friction_threshold(v_ego)
+  speed_weight = _sigmoid((v_ego - MAZDA_TI_STZ_FRICTION_SPEED_ONSET) / MAZDA_TI_STZ_FRICTION_SPEED_WIDTH)
+  center_weight = _sigmoid((MAZDA_TI_STZ_FRICTION_CENTER_LAT - abs(desired_lateral_accel)) /
+                           MAZDA_TI_STZ_FRICTION_CENTER_LAT_WIDTH)
+  calm_jerk_weight = _sigmoid((MAZDA_TI_STZ_FRICTION_CALM_JERK - abs(desired_lateral_jerk)) /
+                              MAZDA_TI_STZ_FRICTION_CALM_JERK_WIDTH)
+  gain = MAZDA_TI_STZ_FRICTION_THRESHOLD_GAIN * speed_weight * center_weight * calm_jerk_weight
+  return base_threshold * (1.0 + gain)
 
 
 def _prius_sigmoid(x: float) -> float:

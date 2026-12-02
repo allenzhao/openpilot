@@ -13,8 +13,15 @@ from openpilot.common.pid import PIDController
 from openpilot.selfdrive.controls.lib.drive_helpers import MIN_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_vehicle_tunes import *  # noqa: F403
-from openpilot.selfdrive.controls.lib.latcontrol_vehicle_tunes import get_mazda_ti_error_scale, get_mazda_ti_friction_scale, \
-                                                                       get_mazda_ti_lat_accel_factor_scale
+from openpilot.selfdrive.controls.lib.latcontrol_vehicle_tunes import (
+  get_mazda_ti_error_scale,
+  get_mazda_ti_friction_scale,
+  get_mazda_ti_lat_accel_factor_scale,
+  get_mazda_ti_stz_error_scale,
+  get_mazda_ti_stz_friction_scale,
+  get_mazda_ti_stz_friction_threshold,
+  get_mazda_ti_stz_lat_accel_factor_scale,
+)
 
 # At higher speeds (25+mph) we can assume:
 # Lateral acceleration achieved by a specific car correlates to
@@ -140,6 +147,7 @@ class LatControlTorque(LatControl):
     self.is_gm = CP.brand == "gm"
     self.is_hkg_canfd_torque = CP.brand == "hyundai" and bool(CP.flags & HyundaiFlags.CANFD)
     self.is_mazda_ti = CP.brand == "mazda" and bool(CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR)
+    self.is_mazda_ti_stz = self.is_mazda_ti and bool(CP.flags & MazdaSafetyFlags.STEER_TO_ZERO_EPS)
     self.flm_surface_profile_key = get_flm_surface_profile_key(CP.carFingerprint, torque_control=True)
     if self.is_ioniq_6:
       self.low_speed_reset_threshold = min(self.low_speed_reset_threshold, IONIQ_6_LOW_SPEED_PID_RESET_SPEED)
@@ -198,6 +206,9 @@ class LatControlTorque(LatControl):
 
   def _mazda_ti_shaped_params(self, v_ego):
     base_lat_accel_factor, base_friction = self.mazda_ti_base_params
+    if self.is_mazda_ti_stz:
+      return (base_lat_accel_factor * get_mazda_ti_stz_lat_accel_factor_scale(v_ego),
+              base_friction * get_mazda_ti_stz_friction_scale(v_ego))
     return (base_lat_accel_factor * get_mazda_ti_lat_accel_factor_scale(v_ego),
             base_friction * get_mazda_ti_friction_scale(v_ego))
 
@@ -322,7 +333,8 @@ class LatControlTorque(LatControl):
           setpoint, desired_lateral_jerk, CS.vEgo,
         )
       if self.is_mazda_ti:
-        error_with_lsf *= get_mazda_ti_error_scale(CS.vEgo)
+        error_scale = get_mazda_ti_stz_error_scale(CS.vEgo) if self.is_mazda_ti_stz else get_mazda_ti_error_scale(CS.vEgo)
+        error_with_lsf *= error_scale
 
       # do error correction in lateral acceleration space, convert at end to handle non-linear torque responses correctly
       pid_log.error = float(error_with_lsf)
@@ -400,6 +412,8 @@ class LatControlTorque(LatControl):
         friction_threshold = get_genesis_g70_friction_threshold(CS.vEgo, setpoint, desired_lateral_jerk)
       elif self.is_genesis_gv70:
         friction_threshold = get_genesis_gv70_friction_threshold(CS.vEgo, setpoint, desired_lateral_jerk)
+      elif self.is_mazda_ti_stz:
+        friction_threshold = get_mazda_ti_stz_friction_threshold(CS.vEgo, setpoint, desired_lateral_jerk)
       friction_scale = 1.0
       if bolt_2022_2023_tuned_path_active:
         ff *= get_bolt_2022_2023_ff_scale(setpoint, desired_lateral_jerk, CS.vEgo)

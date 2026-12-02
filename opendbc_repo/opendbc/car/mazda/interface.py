@@ -115,6 +115,13 @@ class CarInterface(CarInterfaceBase):
         ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.TORQUE_INTERCEPTOR.value
         ret.minSteerSpeed = 0.0
         ret.steerAtStandstill = True
+        if (ret.flags & MazdaSafetyFlags.STEER_TO_ZERO_EPS.value) and candidate in (CAR.MAZDA_CX5, CAR.MAZDA_CX5_2022):
+          # On a CX-5 with a 2022+ steer-to-zero EPS and Torque Interceptor, both steering channels stay active across
+          # the speed range; the inherited CX-9 base params (1.76 / 0.177) overdrive torque and cap torqued's +30%
+          # learning ceiling at 2.29. Seed near the measured highway plant (2.1-2.75 / 0.11-0.125) so torqued can
+          # adapt across [1.58, 2.93] / [0.06, 0.19].
+          ret.lateralTuning.torque.latAccelFactor = 2.25
+          ret.lateralTuning.torque.friction = 0.125
       if p.get_bool("RadarInterceptorEnabled"): # Radar Interceptor Installed
         ret.flags |= MazdaSafetyFlags.RADAR_INTERCEPTOR.value
         ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.RADAR_INTERCEPTOR.value

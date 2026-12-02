@@ -39,6 +39,10 @@ from openpilot.selfdrive.controls.lib.latcontrol_vehicle_tunes import (
   get_mazda_ti_error_scale,
   get_mazda_ti_friction_scale,
   get_mazda_ti_lat_accel_factor_scale,
+  get_mazda_ti_stz_error_scale,
+  get_mazda_ti_stz_friction_scale,
+  get_mazda_ti_stz_friction_threshold,
+  get_mazda_ti_stz_lat_accel_factor_scale,
   get_sonata_hybrid_center_output_scale,
   get_prius_center_taper_scale,
   KIA_FORTE_BASE_LAT_ACCEL_FACTOR_MULT,
@@ -175,13 +179,15 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import (
 
 
 
-def CarInterface_cx9_params(torque_interceptor=True, friction=None):
+def CarInterface_cx9_params(torque_interceptor=True, friction=None, steer_to_zero=False):
   """A CX-9 2021 CarParams the way the interface sets up a TI car (steering down to a stop), with or without the TI flag."""
   CarInterface = interfaces[MAZDA.MAZDA_CX9_2021]
   CP = CarInterface.get_non_essential_params(MAZDA.MAZDA_CX9_2021)
-  CP.flags = int(CP.flags) & ~int(MazdaSafetyFlags.TORQUE_INTERCEPTOR) & 0xFFFFFFFF
+  CP.flags = int(CP.flags) & ~int(MazdaSafetyFlags.TORQUE_INTERCEPTOR | MazdaSafetyFlags.STEER_TO_ZERO_EPS) & 0xFFFFFFFF
   if torque_interceptor:
     CP.flags = int(CP.flags) | int(MazdaSafetyFlags.TORQUE_INTERCEPTOR)
+  if steer_to_zero:
+    CP.flags = int(CP.flags) | int(MazdaSafetyFlags.STEER_TO_ZERO_EPS)
   CP.minSteerSpeed = 0.0
   CP.steerAtStandstill = True
   if friction is not None:
@@ -2158,13 +2164,13 @@ class TestLatControl:
       assert get_mazda_ti_friction_scale(v_ego) == 1.0
 
   @staticmethod
-  def _run_mazda_torque(v_ego, torque_interceptor, curvature, curvature_error, frames=150, steer_kp=0.6, friction=None):
+  def _run_mazda_torque(v_ego, torque_interceptor, curvature, curvature_error, frames=150, steer_kp=0.6, friction=None, steer_to_zero=False):
     # Both variants are set up the way the interface sets up a TI car (steering down to a stop), so the
     # flag is the only difference. controlsd replaces the gain table with the SteerKP toggle every cycle.
     # The controller first settles on the requested curvature, then holds curvature_error short of it
     # with the integrator starting from zero.
     CarInterface = interfaces[MAZDA.MAZDA_CX9_2021]
-    CP = CarInterface_cx9_params(torque_interceptor, friction)
+    CP = CarInterface_cx9_params(torque_interceptor, friction, steer_to_zero=steer_to_zero)
     CI = CarInterface(CP, custom.StarPilotCarParams.new_message())
     controller = LatControlTorque(CP.as_reader(), CI, DT_CTRL)
     VM = VehicleModel(CP)
@@ -2268,11 +2274,59 @@ class TestLatControl:
   def test_mazda_ti_flag_is_ignored_on_other_brands(self):
     controller, _, _, _, _ = self._build_torque_controller(TOYOTA.TOYOTA_RAV4)
     assert not controller.is_mazda_ti
+    assert not controller.is_mazda_ti_stz
     CarInterface = interfaces[TOYOTA.TOYOTA_RAV4]
     CP = CarInterface.get_non_essential_params(TOYOTA.TOYOTA_RAV4)
-    CP.flags = int(CP.flags) | int(MazdaSafetyFlags.TORQUE_INTERCEPTOR)
+    CP.flags = int(CP.flags) | int(MazdaSafetyFlags.TORQUE_INTERCEPTOR | MazdaSafetyFlags.STEER_TO_ZERO_EPS)
     CI = CarInterface(CP, custom.StarPilotCarParams.new_message())
-    assert not LatControlTorque(CP.as_reader(), CI, DT_CTRL).is_mazda_ti
+    ctrl = LatControlTorque(CP.as_reader(), CI, DT_CTRL)
+    assert not ctrl.is_mazda_ti
+    assert not ctrl.is_mazda_ti_stz
+
+  def test_mazda_ti_stz_scales_and_no_low_speed_hole(self):
+    assert get_mazda_ti_stz_error_scale(5.0) == pytest.approx(0.2)
+    assert get_mazda_ti_stz_error_scale(7.5) == pytest.approx(0.35)
+    assert get_mazda_ti_stz_error_scale(10.0) == pytest.approx(0.60)
+    assert get_mazda_ti_stz_error_scale(13.5) == 1.0
+    assert get_mazda_ti_stz_lat_accel_factor_scale(8.75) == pytest.approx(1.25)
+    assert get_mazda_ti_stz_lat_accel_factor_scale(15.0) == 1.0
+    assert get_mazda_ti_stz_friction_scale(5.0) == pytest.approx(1.2)
+    assert get_mazda_ti_stz_friction_scale(13.5) == pytest.approx(1.15)
+    assert get_mazda_ti_stz_friction_scale(21.0) == 1.0
+
+    gains = {}
+    for v_ego in (5.0, 6.0, 7.5, 8.75, 10.0, 12.0, 13.5):
+      stz, _ = self._run_mazda_torque(v_ego, True, 0.02, 0.005, steer_to_zero=True)
+      assert stz.is_mazda_ti_stz
+      gains[v_ego] = abs(stz.pid.p) / float(stz.torque_params.latAccelFactor) / (0.005 * v_ego ** 2)
+    assert min(gains.values()) >= 0.7 * gains[13.5], gains
+
+  @parameterized.expand([(5.0,), (12.0,), (15.0,), (25.0,)])
+  def test_mazda_ti_stz_speed_shape_rides_on_live_params(self, v_ego):
+    stz, _ = self._run_mazda_torque(v_ego, True, 0.01, 0.0, steer_to_zero=True)
+    stz.update_live_torque_params(2.25, 0.0, 0.125)
+    stz.update(True, car.CarState.new_message(vEgo=v_ego), VehicleModel(CarInterface_cx9_params(steer_to_zero=True)),
+               log.LiveParametersData.new_message(), False, 0.0, False, 0.2, None, None, SimpleNamespace())
+    assert float(stz.torque_params.latAccelFactor) == pytest.approx(2.25 * get_mazda_ti_stz_lat_accel_factor_scale(v_ego), rel=1e-6)
+    assert float(stz.torque_params.friction) == pytest.approx(0.125 * get_mazda_ti_stz_friction_scale(v_ego), rel=1e-6)
+
+  def test_mazda_ti_stz_calm_highway_center_friction_threshold(self):
+    calm_hwy = get_mazda_ti_stz_friction_threshold(30.0, 0.0, 0.0)
+    curve_hwy = get_mazda_ti_stz_friction_threshold(30.0, 0.6, 0.0)
+    turn_in_hwy = get_mazda_ti_stz_friction_threshold(30.0, 0.1, 0.8)
+    city_center = get_mazda_ti_stz_friction_threshold(10.0, 0.0, 0.0)
+
+    assert calm_hwy > 0.42
+    assert curve_hwy == pytest.approx(0.30, abs=0.01)
+    assert turn_in_hwy == pytest.approx(0.30, abs=0.01)
+    assert city_center < 0.33
+
+    # Verify controller applies it only when STEER_TO_ZERO_EPS + TORQUE_INTERCEPTOR are both set
+    stz, _ = self._run_mazda_torque(30.0, True, 0.0, 0.0, frames=50, steer_to_zero=True)
+    cx9, _ = self._run_mazda_torque(30.0, True, 0.0, 0.0, frames=50, steer_to_zero=False)
+    assert stz.is_mazda_ti_stz and not cx9.is_mazda_ti_stz
+    assert stz.starpilot_lateral_state.frictionThreshold > 0.42
+    assert cx9.starpilot_lateral_state.frictionThreshold == pytest.approx(0.30, abs=1e-6)
 
   @parameterized.expand([(HONDA.HONDA_CIVIC, LatControlPID), (TOYOTA.TOYOTA_RAV4, LatControlTorque),
                          (NISSAN.NISSAN_LEAF, LatControlAngle), (GM.CHEVROLET_BOLT_ACC_2022_2023, LatControlTorque)])
